@@ -31,7 +31,6 @@ def test_real_frame_gives_the_readings_the_stove_display_showed() -> None:
     assert status["set_amb1"] == 24.0
     assert state["temp_fumi"] == 30
     assert state["temp_scheda"] == 35.0
-    assert state["temp_puffer"] is None  # 0xff means "no probe fitted"
     assert status["IsInError"] is False
 
 

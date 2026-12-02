@@ -105,8 +105,8 @@ def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, objec
         "vel_real_ventola_fumi": fields[12],
         "vel_imp_coclea": fields[13],
         "vel_real_coclea": fields[14],
-        "temp_puffer": _temp(fields[7]),
-        "temp_bollitore": _temp(fields[8]),
+        # shortcut: HYDRO water temperatures (frame 7-9) are left to the Cloud;
+        # air stoves report 0 there, which would invent a boiler reading.
     }
     if alarm:
         state["last_alarm"] = alarm

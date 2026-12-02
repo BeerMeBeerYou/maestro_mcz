@@ -13,6 +13,8 @@ from custom_components.maestro_mcz.maestro.cloud.requests.activate_program impor
     ProgramCommand,
 )
 from custom_components.maestro_mcz.maestro.cloud.responses.model import Model
+from custom_components.maestro_mcz.maestro.cloud.responses.state import State
+from custom_components.maestro_mcz.maestro.cloud.responses.status import Status
 from custom_components.maestro_mcz.maestro.local.controller import LocalController
 
 from .test_local_protocol import REAL_FRAME
@@ -69,6 +71,8 @@ def make_controller(model_payload, replies):
     session.ws_connect = AsyncMock(return_value=ws)
     cloud = AsyncMock()
     cloud.get_stove_model_for_stove.return_value = Model(model_payload)
+    cloud.get_stove_status_for_stove.return_value = Status({})
+    cloud.get_stove_state_for_stove.return_value = State({})
     return LocalController(session, "192.168.120.1", cloud), ws, cloud
 
 
@@ -86,6 +90,38 @@ async def test_readings_come_from_one_local_request(model_payload) -> None:
     assert status is not None and status.stato_stufa == 0
     assert state is not None and state.temp_amb_install == 22.5
     ws.send_str.assert_awaited_once_with("C|RecuperoInfo")
+
+
+async def test_settings_missing_locally_come_from_the_cloud(model_payload) -> None:
+    """The local reply lacks some settings, such as the bootloader version.
+
+    Those come from the Cloud, but a local reading always wins, so live values
+    never fall back to the Cloud's older copy.
+    """
+    # 1. The Cloud knows the bootloader and an older room temperature.
+    controller, _, cloud = make_controller(model_payload, [REAL_FRAME])
+    cloud.get_stove_status_for_stove.return_value = Status(
+        {"sm_vs_bootloader": "1.2", "temp_amb_install": 19.0}
+    )
+
+    # 2. Read the stove.
+    status = await controller.get_stove_status_for_stove("dev", "Stove")
+
+    # 3. The bootloader is filled in; the room temperature stays local.
+    assert status is not None
+    assert status.sm_vs_bootloader == "1.2"
+    assert status.temp_amb_install == 22.5
+
+
+async def test_cloud_outage_keeps_local_readings(model_payload) -> None:
+    """Without the Cloud the stove must still be read locally."""
+    controller, _, cloud = make_controller(model_payload, [REAL_FRAME])
+    cloud.get_stove_status_for_stove.side_effect = MaestroConnectionException("down")
+
+    status = await controller.get_stove_status_for_stove("dev", "Stove")
+
+    assert status is not None
+    assert status.stato_stufa == 0
 
 
 async def test_known_commands_go_local_and_unknown_ones_to_the_cloud(

@@ -8,14 +8,19 @@ the stove's own WebSocket, so daily control keeps working without the Cloud.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
+import math
 import time
 from collections.abc import Callable
 from datetime import date
 
 import aiohttp
 
-from ..cloud.controller.controller import MaestroConnectionException
+from ..cloud.controller.controller import (
+    MaestroAuthenticationException,
+    MaestroConnectionException,
+)
 from ..cloud.controller.controller_interface import MaestroControllerInterface
 from ..cloud.requests.activate_program import ProgramCommand
 from ..cloud.responses.consumption import ConsumptionHistory
@@ -37,6 +42,19 @@ _PORT = 81
 _TIMEOUT = 10
 # Status and State are requested together; both reuse one frame.
 _FRAME_MAX_AGE = 2.0
+# Settings missing from the frame change rarely; ask the Cloud every 5 minutes.
+_EXTRAS_MAX_AGE = 300.0
+
+
+def _fill_missing[ResponseT: (Status, State)](
+    local: ResponseT, cloud: ResponseT | None
+) -> ResponseT:
+    """Copy Cloud values only into fields the local frame did not provide."""
+    if cloud is not None:
+        for field in dataclasses.fields(local):
+            if getattr(local, field.name) is None:
+                setattr(local, field.name, getattr(cloud, field.name))
+    return local
 
 
 class LocalController(MaestroControllerInterface):
@@ -61,6 +79,9 @@ class LocalController(MaestroControllerInterface):
         self._fields: list[int] | None = None
         self._fields_at = 0.0
         self._sensor_names: dict[str, str] = {}
+        self._extras_lock = asyncio.Lock()
+        self._extras: tuple[Status | None, State | None] = (None, None)
+        self._extras_at = -math.inf
 
     @property
     def is_authenticated(self) -> bool:
@@ -103,16 +124,45 @@ class LocalController(MaestroControllerInterface):
     async def get_stove_status_for_stove(
         self, device_id: str, device_name: str
     ) -> Status | None:
-        """Read Status from the local frame."""
+        """Read Status locally; fields the frame lacks come from the Cloud."""
         status, _ = to_cloud_json(await self._read_fields())
-        return Status(status)
+        cloud_status, _ = await self._cloud_extras(device_id, device_name)
+        return _fill_missing(Status(status), cloud_status)
 
     async def get_stove_state_for_stove(
         self, device_id: str, device_name: str
     ) -> State | None:
-        """Read State from the local frame."""
+        """Read State locally; fields the frame lacks come from the Cloud."""
         _, state = to_cloud_json(await self._read_fields())
-        return State(state)
+        _, cloud_state = await self._cloud_extras(device_id, device_name)
+        return _fill_missing(State(state), cloud_state)
+
+    async def _cloud_extras(
+        self, device_id: str, device_name: str
+    ) -> tuple[Status | None, State | None]:
+        """Return Cloud replies at most every few minutes, the last ones on failure.
+
+        They only fill settings the local frame lacks (mode, bootloader,
+        hysteresis …); a Cloud outage must not stop the local readings.
+        """
+        async with self._extras_lock:
+            if time.monotonic() - self._extras_at > _EXTRAS_MAX_AGE:
+                try:
+                    self._extras = (
+                        await self._cloud.get_stove_status_for_stove(
+                            device_id, device_name
+                        ),
+                        await self._cloud.get_stove_state_for_stove(
+                            device_id, device_name
+                        ),
+                    )
+                    self._extras_at = time.monotonic()
+                except (
+                    MaestroConnectionException,
+                    MaestroAuthenticationException,
+                ) as err:
+                    _LOGGER.debug("Cloud extras unavailable, keeping last: %s", err)
+            return self._extras
 
     async def get_consumption_for_stove(
         self, unique_code: str, anchor_date: date
@@ -156,6 +206,7 @@ class LocalController(MaestroControllerInterface):
                 commands,
                 callback_on_success,
             )
+            self._extras_at = -math.inf  # show the Cloud-side change soon
             return
         async with self._lock:
             for message in local:
