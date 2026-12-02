@@ -17,7 +17,7 @@ from custom_components.maestro_mcz.maestro.cloud.responses.state import State
 from custom_components.maestro_mcz.maestro.cloud.responses.status import Status
 from custom_components.maestro_mcz.maestro.local.controller import LocalController
 
-from .test_local_protocol import REAL_FRAME
+from .test_local_protocol import REAL_EXTRA, REAL_FRAME
 
 
 @pytest.fixture
@@ -80,20 +80,30 @@ def make_controller(model_payload, replies):
     return LocalController(session, "192.168.120.1", cloud), ws, cloud
 
 
-async def test_readings_come_from_one_local_request(model_payload) -> None:
-    """Status and State are read together, so the stove is asked only once.
+async def test_readings_ask_the_stove_once_per_frame(model_payload) -> None:
+    """Status and State are read together, so each frame is asked for only once.
 
-    Asking twice per refresh would double the traffic on the stove's small
-    Wi-Fi module for no benefit.
+    Asking again for the State would double the traffic on the stove's small
+    Wi-Fi module for no benefit. The settings frame is read for the Status.
     """
-    controller, ws, _ = make_controller(model_payload, ["0A|00", REAL_FRAME])
+    # 1. The stove answers the live frame (after an unrelated alarm reply)
+    #    and then the settings frame.
+    controller, ws, _ = make_controller(
+        model_payload, ["0A|00", REAL_FRAME, REAL_EXTRA]
+    )
 
+    # 2. Home Assistant refreshes Status and State.
     status = await controller.get_stove_status_for_stove("dev", "Stove")
     state = await controller.get_stove_state_for_stove("dev", "Stove")
 
-    assert status is not None and status.stato_stufa == 0
-    assert state is not None and state.temp_amb_install == 22.5
-    ws.send_str.assert_awaited_once_with("C|RecuperoInfo")
+    # 3. Live values and the standby delay are local; each frame was asked once.
+    assert status is not None
+    assert status.stato_stufa == 0
+    assert status.rit_ing_standby == 300
+    assert state is not None
+    assert state.temp_amb_install == 22.5
+    sent = [call.args[0] for call in ws.send_str.await_args_list]
+    assert sent == ["C|RecuperoInfo", "C|RecuperoParametriExtra"]
 
 
 async def test_settings_missing_locally_come_from_the_cloud(model_payload) -> None:
@@ -103,7 +113,7 @@ async def test_settings_missing_locally_come_from_the_cloud(model_payload) -> No
     never fall back to the Cloud's older copy.
     """
     # 1. The Cloud knows the bootloader and an older room temperature.
-    controller, _, cloud = make_controller(model_payload, [REAL_FRAME])
+    controller, _, cloud = make_controller(model_payload, [REAL_FRAME, REAL_EXTRA])
     cloud.get_stove_status_for_stove.return_value = Status(
         {"sm_vs_bootloader": "1.2", "temp_amb_install": 19.0}
     )
@@ -119,7 +129,7 @@ async def test_settings_missing_locally_come_from_the_cloud(model_payload) -> No
 
 async def test_cloud_outage_keeps_local_readings(model_payload) -> None:
     """Without the Cloud the stove must still be read locally."""
-    controller, _, cloud = make_controller(model_payload, [REAL_FRAME])
+    controller, _, cloud = make_controller(model_payload, [REAL_FRAME, REAL_EXTRA])
     cloud.get_stove_status_for_stove.side_effect = MaestroConnectionException("down")
 
     status = await controller.get_stove_status_for_stove("dev", "Stove")

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 GET_INFO = "C|RecuperoInfo"
 INFO_PREFIX = "01|"
+GET_EXTRA = "C|RecuperoParametriExtra"
+EXTRA_PREFIX = "03|"
 _UNUSED = 0xFF
 
 # Stove_State (frame index 1) -> Italian Cloud state text known to CURRENT_STATE_ALIASES.
@@ -41,19 +43,14 @@ _ALARMS = {
 }  # fmt: skip
 _FAN_AUTO = 6  # the Cloud reports fan level 6 as "auto"
 
-# C|RecuperoParametriExtra ("03|…"), verified 2026-12-02 by changing them via
-# the Cloud: field 4 = rit_ing_standby (s), 5 = ist_eco_neg_amb, 6 = ist_eco_pos_amb.
-# shortcut: not read locally yet; their write IDs are unknown, so the Cloud
-# still owns them. Read them here once writes are local too.
-
 # Stove states that mean "running" for the on/off toggle.
 _OFF_STATES = frozenset({0, 40, 41, 46}) | frozenset(_ALARMS) | {69}
 
 
-def parse_info_frame(frame: str) -> list[int]:
-    """Return the hex fields of a RecuperoInfo reply as integers (index 0 = type)."""
-    if not frame.startswith(INFO_PREFIX):
-        raise ValueError(f"Not an info frame: {frame[:10]!r}")
+def parse_frame(frame: str, prefix: str = INFO_PREFIX) -> list[int]:
+    """Return the hex fields of a stove reply as integers (index 0 = type)."""
+    if not frame.startswith(prefix):
+        raise ValueError(f"Expected a {prefix!r} frame: {frame[:10]!r}")
     return [int(part, 16) for part in frame.split("|")]
 
 
@@ -65,8 +62,14 @@ def _fan(raw: int) -> int | str:
     return "auto" if raw == _FAN_AUTO else raw
 
 
-def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, object]]:
-    """Build (Status, State) JSON in Cloud key names from parsed frame fields."""
+def to_cloud_json(
+    fields: list[int], extra: list[int] | None = None
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Build (Status, State) JSON in Cloud key names from parsed frame fields.
+
+    `extra` is the C|RecuperoParametriExtra reply; its fields 4-6 were matched
+    by changing each setting through the Cloud on the real stove (2026-12-02).
+    """
     state_id = fields[1]
     alarm = _ALARMS.get(state_id)
     common: dict[str, object] = {
@@ -105,6 +108,10 @@ def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, objec
         "mese": fields[35],
         "anno": fields[36],
     }
+    if extra is not None:
+        status["rit_ing_standby"] = extra[4]
+        status["ist_eco_neg_amb"] = extra[5]
+        status["ist_eco_pos_amb"] = extra[6]
     state = {
         **common,
         "state": f"{alarm} - Alarm" if alarm else _STATE_TEXT.get(state_id),
@@ -126,11 +133,12 @@ def is_running(fields: list[int]) -> bool:
     return fields[1] not in _OFF_STATES
 
 
-# Cloud command name -> (WriteParametri ID, encoding). IDs from maestrogateway;
-# names and value ranges checked against this stove's Cloud model (2026-12-02).
+# Cloud command name -> (WriteParametri ID, encoding). IDs from maestrogateway,
+# or captured from the Cloud's own commands to this stove (2026-12-02, marked).
 _COMMANDS: dict[str, tuple[int, str]] = {
     "silent_enabled": (45, "onoff"),
-    "automode": (40, "onoff"),  # auto (True) / manual (False) on bootloader 1.2
+    "automode": (40, "onoff"),  # captured: manual 40|0, auto 40|1
+    "mod_lav_att": (149, "int"),  # captured: comfort recipe 149|13
     "toni_buzz": (50, "onoff"),
     "com_reset_allarm": (1, "int"),  # Cloud sends 255
     "reset_active": (2, "int"),  # Cloud sends 255
@@ -147,6 +155,14 @@ _COMMANDS: dict[str, tuple[int, str]] = {
     "com_on_off": (34, "power"),
 }
 
+# Cloud command name -> (WriteTecniciParametri ID, value bytes), captured from the
+# Cloud's commands: standby delay 148|2|0168 (360 s), eco hysteresis 294|1|03.
+# A separate numbering from WriteParametri (148 there is the pellet sensor).
+_TECHNICAL: dict[str, tuple[int, int]] = {
+    "rit_ing_standby": (148, 2),
+    "ist_eco_neg_amb": (294, 1),
+}
+
 
 def encode_command(
     sensor_name: str, value: object, fields: list[int] | None
@@ -156,6 +172,15 @@ def encode_command(
     `fields` is the last frame; a boolean power command is a toggle and needs it.
     """
     name = sensor_name.removeprefix("m1_")
+    if name in _TECHNICAL:
+        param, size = _TECHNICAL[name]
+        try:
+            number = int(_number(value))
+        except ValueError:
+            return None
+        if not 0 <= number < 256**size:
+            return None  # would not fit; never send a truncated value
+        return f"C|WriteTecniciParametri|{param}|{size}|{number:0{2 * size}X}"
     if name not in _COMMANDS:
         return None
     param, kind = _COMMANDS[name]

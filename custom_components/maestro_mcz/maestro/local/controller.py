@@ -30,10 +30,12 @@ from ..cloud.responses.state import State
 from ..cloud.responses.status import Status
 from ..cloud.responses.stove_info import StoveInfo
 from .protocol import (
+    EXTRA_PREFIX,
+    GET_EXTRA,
     GET_INFO,
     INFO_PREFIX,
     encode_command,
-    parse_info_frame,
+    parse_frame,
     to_cloud_json,
 )
 
@@ -79,8 +81,8 @@ class LocalController(MaestroControllerInterface):
         self._cloud = cloud
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._lock = asyncio.Lock()
-        self._fields: list[int] | None = None
-        self._fields_at = 0.0
+        # Last reply per frame type ("01|" info, "03|" extra) with its read time.
+        self._frames: dict[str, tuple[float, list[int]]] = {}
         self._sensor_names: dict[str, str] = {}
         # The Cloud accepts variant names such as "auto"; the stove needs the number.
         self._mappings: dict[str, dict[str, int | str]] = {}
@@ -131,7 +133,9 @@ class LocalController(MaestroControllerInterface):
         self, device_id: str, device_name: str
     ) -> Status | None:
         """Read Status locally; fields the frame lacks come from the Cloud."""
-        status, _ = to_cloud_json(await self._read_fields())
+        fields = await self._read_fields()
+        extra = await self._read_fields(GET_EXTRA, EXTRA_PREFIX)
+        status, _ = to_cloud_json(fields, extra)
         cloud_status, _ = await self._cloud_extras(device_id, device_name)
         return _fill_missing(Status(status), cloud_status)
 
@@ -195,11 +199,12 @@ class LocalController(MaestroControllerInterface):
 
         A batch is never split, so it either runs locally or in the Cloud as a whole.
         """
+        last_info = self._frames.get(INFO_PREFIX)
         local = [
             encode_command(
                 self._sensor_names.get(command.SensorId or "", ""),
                 self._wire_value(command),
-                self._fields,
+                last_info[1] if last_info is not None else None,
             )
             for command in commands
         ]
@@ -218,7 +223,7 @@ class LocalController(MaestroControllerInterface):
             for message in local:
                 assert message is not None
                 await self._send(message)
-            self._fields = None  # force a fresh reading after the change
+            self._frames.clear()  # force fresh readings after the change
         if callback_on_success is not None:
             callback_on_success()
 
@@ -260,14 +265,15 @@ class LocalController(MaestroControllerInterface):
             return self._mappings.get(command.SensorId or "", {}).get(value, value)
         return value
 
-    async def _read_fields(self) -> list[int]:
+    async def _read_fields(
+        self, command: str = GET_INFO, prefix: str = INFO_PREFIX
+    ) -> list[int]:
         """Return a recent frame, asking the stove only when the last one is stale."""
         async with self._lock:
-            if self._fields is not None and (
-                time.monotonic() - self._fields_at < _FRAME_MAX_AGE
-            ):
-                return self._fields
-            await self._send(GET_INFO)
+            cached = self._frames.get(prefix)
+            if cached is not None and time.monotonic() - cached[0] < _FRAME_MAX_AGE:
+                return cached[1]
+            await self._send(command)
             assert self._ws is not None
             try:
                 async with asyncio.timeout(_TIMEOUT):
@@ -277,11 +283,11 @@ class LocalController(MaestroControllerInterface):
                             raise MaestroConnectionException(
                                 f"Local stove socket closed ({message.type.name})"
                             )
-                        if message.data.startswith(INFO_PREFIX):
+                        if message.data.startswith(prefix):
                             _LOGGER.debug("Local stove -> %s", message.data)
-                            self._fields = parse_info_frame(message.data)
-                            self._fields_at = time.monotonic()
-                            return self._fields
+                            fields = parse_frame(message.data, prefix)
+                            self._frames[prefix] = (time.monotonic(), fields)
+                            return fields
             except (TimeoutError, ValueError, aiohttp.ClientError) as err:
                 await self._close()
                 raise MaestroConnectionException(

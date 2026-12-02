@@ -2,7 +2,7 @@
 
 from custom_components.maestro_mcz.maestro.local.protocol import (
     encode_command,
-    parse_info_frame,
+    parse_frame,
     to_cloud_json,
 )
 
@@ -13,6 +13,39 @@ REAL_FRAME = (
     "|0001a609|000313c9|0012a5e7|0000|0000|02e6|0000|00|00|01|00|00|ff|ff|ff|ff|40"
     "|32|ff|ff|01"
 )
+# C|RecuperoParametriExtra from the same stove: standby delay 300 s, eco hysteresis 2/0.
+REAL_EXTRA = "03|02|03|01|012c|02|00|ff|ff|ff|ff|ff|ff|01|01|00|00|00|00|00|00|ff|ff|00"
+
+
+def test_settings_frame_gives_standby_delay_and_hysteresis() -> None:
+    """The Start/Stop settings must match what the Cloud reported for this stove."""
+    status, _ = to_cloud_json(parse_frame(REAL_FRAME), parse_frame(REAL_EXTRA, "03|"))
+
+    assert status["rit_ing_standby"] == 300
+    assert status["ist_eco_neg_amb"] == 2
+    assert status["ist_eco_pos_amb"] == 0
+
+
+def test_settings_use_the_technical_write_command() -> None:
+    """These settings were captured as WriteTecniciParametri with a byte count.
+
+    The stove expects the value as fixed-width hex; anything that would not fit
+    must go to the Cloud rather than be cut off.
+    """
+    # 1. Standby delay 360 s: parameter 148, two bytes.
+    assert (
+        encode_command("m1_rit_ing_standby", 360, None)
+        == "C|WriteTecniciParametri|148|2|0168"
+    )
+    # 2. Eco hysteresis 3: parameter 294, one byte.
+    assert (
+        encode_command("m1_ist_eco_neg_amb", 3.0, None)
+        == "C|WriteTecniciParametri|294|1|03"
+    )
+    # 3. A value too large for two bytes is not sent locally.
+    assert encode_command("m1_rit_ing_standby", 70000, None) is None
+    # 4. The comfort recipe was captured as a normal parameter write.
+    assert encode_command("m1_mod_lav_att", 13, None) == "C|WriteParametri|149|13"
 
 
 def test_real_frame_gives_the_readings_the_stove_display_showed() -> None:
@@ -21,7 +54,7 @@ def test_real_frame_gives_the_readings_the_stove_display_showed() -> None:
     These are the values the existing gateway decoded from the same reply, so the
     local connection shows the same numbers people already trust.
     """
-    fields = parse_info_frame(REAL_FRAME)
+    fields = parse_frame(REAL_FRAME)
     status, state = to_cloud_json(fields)
 
     assert fields[45] == 742  # ignitions, proves the index alignment
@@ -41,7 +74,7 @@ def test_real_frame_matches_the_cloud_wording_for_the_same_stove() -> None:
     expected values come from this stove's own Cloud diagnostics.
     """
     # 1. Read the captured local reply.
-    status, _ = to_cloud_json(parse_info_frame(REAL_FRAME))
+    status, _ = to_cloud_json(parse_frame(REAL_FRAME))
 
     # 2. Fans on automatic and firmware use the Cloud's wording.
     assert status["set_vent_v1"] == "auto"
@@ -54,7 +87,7 @@ def test_real_frame_matches_the_cloud_wording_for_the_same_stove() -> None:
 
 def test_mode_follows_field_22() -> None:
     """Switching to manual on the real stove cleared field 22; auto sets it."""
-    fields = parse_info_frame(REAL_FRAME)
+    fields = parse_frame(REAL_FRAME)
     fields[22] = 0
 
     status, state = to_cloud_json(fields)
@@ -67,7 +100,7 @@ def test_mode_follows_field_22() -> None:
 
 def test_alarm_state_uses_the_cloud_alarm_wording() -> None:
     """An ignition failure must reach Home Assistant as alarm A01, like the Cloud."""
-    fields = parse_info_frame(REAL_FRAME)
+    fields = parse_frame(REAL_FRAME)
     fields[1] = 50
     status, state = to_cloud_json(fields)
 
@@ -77,7 +110,7 @@ def test_alarm_state_uses_the_cloud_alarm_wording() -> None:
 
 def test_commands_use_the_stove_parameter_numbers() -> None:
     """Common controls go straight to the stove; temperatures use half degrees."""
-    fields = parse_info_frame(REAL_FRAME)
+    fields = parse_frame(REAL_FRAME)
 
     assert encode_command("m1_set_amb1", 21.5, fields) == "C|WriteParametri|42|43"
     assert encode_command("set_vent_v1", 3, fields) == "C|WriteParametri|37|3"
@@ -91,7 +124,7 @@ def test_alarm_reset_uses_the_value_the_cloud_sends() -> None:
 
 def test_power_toggle_follows_the_current_stove_state() -> None:
     """A power toggle on a switched-off stove must switch it on, never off."""
-    fields = parse_info_frame(REAL_FRAME)
+    fields = parse_frame(REAL_FRAME)
     assert encode_command("m1_stato_stufa", True, fields) == "C|WriteParametri|34|1"
 
     fields[1] = 13  # heating at power 3
@@ -101,7 +134,7 @@ def test_power_toggle_follows_the_current_stove_state() -> None:
 
 def test_unknown_commands_stay_with_the_cloud() -> None:
     """Controls without a known local number must not be guessed locally."""
-    assert encode_command("m1_rit_ing_standby", 10, None) is None
+    assert encode_command("m1_temp_comfort", 21, None) is None
     assert encode_command("com_on_off", 7, None) is None
     # A word the stove cannot take as a number goes to the Cloud instead of failing.
     assert encode_command("m1_set_vent_v1", "turbo", None) is None
