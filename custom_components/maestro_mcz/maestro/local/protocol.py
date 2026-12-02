@@ -1,0 +1,151 @@
+"""Translate the stove's local RecuperoInfo frame and WriteParametri commands.
+
+Frame layout and command IDs follow github.com/Chibald/maestrogateway. The
+frame is turned into the same JSON keys the Cloud returns for M1 stoves, so the
+upstream entities keep working unchanged.
+"""
+
+from __future__ import annotations
+
+GET_INFO = "C|RecuperoInfo"
+INFO_PREFIX = "01|"
+_UNUSED = 0xFF
+
+# Stove_State (frame index 1) -> Italian Cloud state text known to CURRENT_STATE_ALIASES.
+_STATE_TEXT = {
+    0: "Stufa spenta",
+    2: "Clean a freddo",
+    3: "Load a freddo",
+    4: "Start 1 a freddo",
+    5: "Start 2 a freddo",
+    6: "Clean a caldo",
+    7: "Load a caldo",
+    8: "Start 1 a caldo",
+    9: "Start 2 a caldo",
+    10: "Stabilizzazione",
+    11: "Potenza 1",
+    12: "Potenza 2",
+    13: "Potenza 3",
+    14: "Potenza 4",
+    15: "Potenza 5",
+    40: "Spegnimento",
+    41: "Raffreddamento",
+    43: "Pulizia high",
+    46: "Standby",
+    69: "Attesa allarme sicurezze",
+}
+_ALARMS = {
+    50: "A01", 51: "A02", 52: "A03", 53: "A04", 54: "A05", 55: "A06",
+    56: "A09", 57: "A11", 58: "A13", 59: "A14", 60: "A18", 61: "A19",
+    62: "A20", 63: "A21", 64: "A22", 65: "A23", 66: "A12", 67: "A17",
+}  # fmt: skip
+_PROFILE = {0: "manual", 10: "manual", 1: "dynamic", 11: "dynamic"}
+
+# Stove states that mean "running" for the on/off toggle.
+_OFF_STATES = frozenset({0, 40, 41, 46}) | frozenset(_ALARMS) | {69}
+
+
+def parse_info_frame(frame: str) -> list[int]:
+    """Return the hex fields of a RecuperoInfo reply as integers (index 0 = type)."""
+    if not frame.startswith(INFO_PREFIX):
+        raise ValueError(f"Not an info frame: {frame[:10]!r}")
+    return [int(part, 16) for part in frame.split("|")]
+
+
+def _temp(raw: int) -> float | None:
+    return None if raw == _UNUSED else raw / 2
+
+
+def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, object]]:
+    """Build (Status, State) JSON in Cloud key names from parsed frame fields."""
+    state_id = fields[1]
+    alarm = _ALARMS.get(state_id)
+    common: dict[str, object] = {
+        "IsConnected": True,
+        "IsInError": alarm is not None,
+        "temp_amb_install": _temp(fields[6]),
+        "set_amb1": fields[26] / 2,
+        "crono_enabled": bool(fields[25]),
+        "att_eco": bool(fields[23]),
+    }
+    if fields[18] in _PROFILE:
+        common["mod_lav_att"] = _PROFILE[fields[18]]
+    status = {
+        **common,
+        "stato_stufa": state_id,
+        "set_vent_v1": fields[2],
+        "set_vent_v2": fields[3],
+        "set_vent_v3": fields[4],
+        "silent_enabled": bool(fields[24]),
+        "sens_liv_pellet": fields[47] != 0,
+    }
+    state = {
+        **common,
+        "state": f"{alarm} - Alarm" if alarm else _STATE_TEXT.get(state_id),
+        "temp_fumi": fields[5],
+        "temp_scheda": fields[28] / 2,
+        "vel_real_ventola_fumi": fields[12],
+        "vel_imp_coclea": fields[13],
+        "vel_real_coclea": fields[14],
+        "temp_puffer": _temp(fields[7]),
+        "temp_bollitore": _temp(fields[8]),
+    }
+    if alarm:
+        state["last_alarm"] = alarm
+    return status, state
+
+
+def is_running(fields: list[int]) -> bool:
+    """Tell whether the stove is heating or starting, for the power toggle."""
+    return fields[1] not in _OFF_STATES
+
+
+# Cloud command name -> (WriteParametri ID, encoding).
+_COMMANDS: dict[str, tuple[int, str]] = {
+    "set_amb1": (42, "temperature"),
+    "set_vent_v1": (37, "int"),
+    "set_vent_v2": (38, "int"),
+    "set_vent_v3": (39, "int"),
+    "att_eco": (41, "onoff"),
+    "potenza_att": (36, "int"),
+    "set_pot_man": (36, "int"),
+    "crono_enabled": (1111, "onoff"),
+    "sens_liv_pellet": (148, "onoff"),
+    "stato_stufa": (34, "power"),
+    "com_on_off": (34, "power"),
+}
+
+
+def encode_command(
+    sensor_name: str, value: object, fields: list[int] | None
+) -> str | None:
+    """Return the local command string, or None when the Cloud must handle it.
+
+    `fields` is the last frame; a boolean power command is a toggle and needs it.
+    """
+    name = sensor_name.removeprefix("m1_")
+    if name not in _COMMANDS:
+        return None
+    param, kind = _COMMANDS[name]
+    if kind == "power":
+        if value is True:
+            if fields is None:
+                return None
+            raw = 40 if is_running(fields) else 1
+        elif value in (1, 40):
+            raw = int(_number(value))
+        else:
+            return None  # unknown Cloud mapping value: let the Cloud decide
+    elif kind == "temperature":
+        raw = int(_number(value) * 2)
+    elif kind == "onoff":
+        raw = 1 if value in (True, 1, "1", "on") else 0
+    else:
+        raw = int(_number(value))
+    return f"C|WriteParametri|{param}|{raw}"
+
+
+def _number(value: object) -> float:
+    if isinstance(value, (bool, int, float, str)):
+        return float(value)
+    raise ValueError(f"Unsupported command value: {value!r}")

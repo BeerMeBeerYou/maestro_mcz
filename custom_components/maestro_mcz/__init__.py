@@ -25,7 +25,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, MOCKED_FOLDER
+from .const import CONF_LOCAL_HOST, DOMAIN, MOCKED_FOLDER
 from .coordinator import (
     MczAccountCoordinator,
     MczConfigEntry,
@@ -43,6 +43,7 @@ from .maestro.cloud.controller.controller import (
 from .maestro.cloud.controller.controller_interface import MaestroControllerInterface
 from .maestro.cloud.controller.mocked_controller import MockedController
 from .maestro.cloud.model_metadata import SavedModelRequest
+from .maestro.local.controller import LocalController
 from .model_cache import ModelCache
 
 PLATFORMS: list[Platform] = [
@@ -99,6 +100,8 @@ async def async_setup_entry(
             entry.data[CONF_USERNAME],
             entry.data[CONF_PASSWORD],
         )
+        if local_host := entry.data.get(CONF_LOCAL_HOST):
+            controller = LocalController(session, local_host, controller)
     else:
         controller = MockedController(mocked_folder)
 

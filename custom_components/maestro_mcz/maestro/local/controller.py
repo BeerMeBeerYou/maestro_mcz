@@ -1,0 +1,214 @@
+"""Read and control the stove over its local WebSocket, Cloud for the rest.
+
+The Cloud still supplies the account, the stove model, statistics and any
+command without a known local parameter. Live readings and known commands use
+the stove's own WebSocket, so daily control keeps working without the Cloud.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from datetime import date
+
+import aiohttp
+
+from ..cloud.controller.controller import MaestroConnectionException
+from ..cloud.controller.controller_interface import MaestroControllerInterface
+from ..cloud.requests.activate_program import ProgramCommand
+from ..cloud.responses.consumption import ConsumptionHistory
+from ..cloud.responses.counters import Counters
+from ..cloud.responses.model import Model
+from ..cloud.responses.state import State
+from ..cloud.responses.status import Status
+from ..cloud.responses.stove_info import StoveInfo
+from .protocol import (
+    GET_INFO,
+    INFO_PREFIX,
+    encode_command,
+    parse_info_frame,
+    to_cloud_json,
+)
+
+_LOGGER = logging.getLogger(__name__)
+_PORT = 81
+_TIMEOUT = 10
+# Status and State are requested together; both reuse one frame.
+_FRAME_MAX_AGE = 2.0
+
+
+class LocalController(MaestroControllerInterface):
+    """Serve live readings locally and delegate account data to the Cloud.
+
+    shortcut: one host for the whole account, so only single-stove accounts
+    are supported; add a per-stove host when someone has two stoves.
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        host: str,
+        cloud: MaestroControllerInterface,
+    ) -> None:
+        """Connect lazily to ws://host:81 and keep the Cloud for the rest."""
+        self._session = session
+        self._url = f"ws://{host}:{_PORT}"
+        self._cloud = cloud
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._lock = asyncio.Lock()
+        self._fields: list[int] | None = None
+        self._fields_at = 0.0
+        self._sensor_names: dict[str, str] = {}
+
+    @property
+    def is_authenticated(self) -> bool:
+        """Return the Cloud login state; the local socket has no login."""
+        return self._cloud.is_authenticated
+
+    async def make_request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        body: object = None,
+    ) -> object:
+        """Pass raw Cloud requests through."""
+        return await self._cloud.make_request(method, url, headers, body)
+
+    async def retrieve_linked_stove_infos(
+        self, *, require_unique_codes: bool = False
+    ) -> list[StoveInfo]:
+        """List the account's stoves from the Cloud."""
+        return await self._cloud.retrieve_linked_stove_infos(
+            require_unique_codes=require_unique_codes
+        )
+
+    async def do_ping_for_stove(self, device_id: str, device_name: str) -> None:
+        """Skip the Cloud wake-up ping; the local socket answers directly."""
+
+    async def get_stove_model_for_stove(
+        self, model_id: str, device_name: str
+    ) -> Model | None:
+        """Fetch the model from the Cloud and remember its command names."""
+        model = await self._cloud.get_stove_model_for_stove(model_id, device_name)
+        if model is not None:
+            for group in model.model_configurations or []:
+                for config in group.configurations or []:
+                    if config.sensor_id and config.sensor_name:
+                        self._sensor_names[config.sensor_id] = config.sensor_name
+        return model
+
+    async def get_stove_status_for_stove(
+        self, device_id: str, device_name: str
+    ) -> Status | None:
+        """Read Status from the local frame."""
+        status, _ = to_cloud_json(await self._read_fields())
+        return Status(status)
+
+    async def get_stove_state_for_stove(
+        self, device_id: str, device_name: str
+    ) -> State | None:
+        """Read State from the local frame."""
+        _, state = to_cloud_json(await self._read_fields())
+        return State(state)
+
+    async def get_consumption_for_stove(
+        self, unique_code: str, anchor_date: date
+    ) -> ConsumptionHistory:
+        """Consumption history only exists in the Cloud."""
+        return await self._cloud.get_consumption_for_stove(unique_code, anchor_date)
+
+    async def get_counters_for_stove(
+        self, device_id: str, device_name: str
+    ) -> Counters:
+        """Lifetime statistics come from the Cloud."""
+        return await self._cloud.get_counters_for_stove(device_id, device_name)
+
+    async def activate_program_with_commands_for_stove(
+        self,
+        device_id: str,
+        model_id: str,
+        configuration_id: str | None,
+        sensor_set_type_id: str,
+        commands: list[ProgramCommand],
+        callback_on_success: Callable[[], None] | None = None,
+    ) -> None:
+        """Send the batch locally when every command is known, else via the Cloud.
+
+        A batch is never split, so it either runs locally or in the Cloud as a whole.
+        """
+        local = [
+            encode_command(
+                self._sensor_names.get(command.SensorId or "", ""),
+                command.Value,
+                self._fields,
+            )
+            for command in commands
+        ]
+        if not commands or None in local:
+            await self._cloud.activate_program_with_commands_for_stove(
+                device_id,
+                model_id,
+                configuration_id,
+                sensor_set_type_id,
+                commands,
+                callback_on_success,
+            )
+            return
+        async with self._lock:
+            for message in local:
+                assert message is not None
+                await self._send(message)
+            self._fields = None  # force a fresh reading after the change
+        if callback_on_success is not None:
+            callback_on_success()
+
+    async def _read_fields(self) -> list[int]:
+        """Return a recent frame, asking the stove only when the last one is stale."""
+        async with self._lock:
+            if self._fields is not None and (
+                time.monotonic() - self._fields_at < _FRAME_MAX_AGE
+            ):
+                return self._fields
+            await self._send(GET_INFO)
+            assert self._ws is not None
+            try:
+                async with asyncio.timeout(_TIMEOUT):
+                    while True:
+                        message = await self._ws.receive()
+                        if message.type is not aiohttp.WSMsgType.TEXT:
+                            raise MaestroConnectionException(
+                                f"Local stove socket closed ({message.type.name})"
+                            )
+                        if message.data.startswith(INFO_PREFIX):
+                            self._fields = parse_info_frame(message.data)
+                            self._fields_at = time.monotonic()
+                            return self._fields
+            except (TimeoutError, ValueError, aiohttp.ClientError) as err:
+                await self._close()
+                raise MaestroConnectionException(
+                    f"No valid reply from the local stove: {err}"
+                ) from err
+            except MaestroConnectionException:
+                await self._close()
+                raise
+
+    async def _send(self, message: str) -> None:
+        """Send one text command, opening the socket when needed (lock held)."""
+        try:
+            async with asyncio.timeout(_TIMEOUT):
+                if self._ws is None or self._ws.closed:
+                    self._ws = await self._session.ws_connect(self._url)
+                await self._ws.send_str(message)
+        except (TimeoutError, aiohttp.ClientError) as err:
+            await self._close()
+            raise MaestroConnectionException(
+                f"Cannot reach the local stove at {self._url}: {err}"
+            ) from err
+
+    async def _close(self) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+            self._ws = None

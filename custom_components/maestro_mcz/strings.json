@@ -4,11 +4,13 @@
       "user": {
         "data": {
           "username": "[%key:common::config_flow::data::username%]",
-          "password": "[%key:common::config_flow::data::password%]"
+          "password": "[%key:common::config_flow::data::password%]",
+          "local_host": "Local stove address"
         },
         "data_description": {
           "username": "The username for your Maestro account in the official MCZ app, not your Home Assistant username.",
-          "password": "The password for your Maestro account in the official MCZ app, not your Home Assistant password."
+          "password": "The password for your Maestro account in the official MCZ app, not your Home Assistant password.",
+          "local_host": "Optional. IP address of the stove's local connection (e.g. 192.168.120.1). Live readings and common controls then use it; everything else still uses the MCZ cloud."
         }
       },
       "reauth_confirm": {

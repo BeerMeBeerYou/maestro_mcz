@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN, MOCKED_FOLDER
+from .const import CONF_LOCAL_HOST, DOMAIN, MOCKED_FOLDER
 from .maestro.cloud.controller.controller import (
     MaestroAuthenticationException,
     MaestroConnectionException,
@@ -30,6 +30,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
         vol.Required(CONF_PASSWORD): str,
+        vol.Optional(CONF_LOCAL_HOST): str,
     }
 )
 

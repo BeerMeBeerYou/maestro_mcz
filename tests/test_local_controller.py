@@ -1,0 +1,123 @@
+"""Check that the local connection reads the stove and routes commands safely."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import aiohttp
+import pytest
+
+from custom_components.maestro_mcz.maestro.cloud.controller.controller import (
+    MaestroConnectionException,
+)
+from custom_components.maestro_mcz.maestro.cloud.requests.activate_program import (
+    ProgramCommand,
+)
+from custom_components.maestro_mcz.maestro.cloud.responses.model import Model
+from custom_components.maestro_mcz.maestro.local.controller import LocalController
+
+from .test_local_protocol import REAL_FRAME
+
+
+@pytest.fixture
+def model_payload():
+    """A tiny Cloud model with one locally known and one Cloud-only control."""
+
+    def control(name):
+        return {
+            "SensorName": name,
+            "Type": "Int",
+            "Visible": True,
+            "Variants": None,
+            "SensorId": f"id-{name}",
+            "Enabled": True,
+            "Min": None,
+            "Max": None,
+            "Mappings": None,
+        }
+
+    return {
+        "ModelName": "Test stove",
+        "ModelId": "model-1",
+        "SensorSetTypeId": "sensors-1",
+        "SensorIds": [],
+        "Properties": [],
+        "ModelConfigurations": [
+            {
+                "Timed": False,
+                "ConfigurationName": "Settings",
+                "ConfigurationId": "cfg",
+                "Limitations": None,
+                "Configurations": [control("set_amb1"), control("rit_usc_standby")],
+            }
+        ],
+    }
+
+
+def make_controller(model_payload, replies):
+    """Build a local controller with a fake stove socket and a fake Cloud."""
+    ws = MagicMock()
+    ws.closed = False
+    ws.send_str = AsyncMock()
+    ws.close = AsyncMock()
+    ws.receive = AsyncMock(
+        side_effect=[
+            SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=reply)
+            for reply in replies
+        ]
+    )
+    session = MagicMock()
+    session.ws_connect = AsyncMock(return_value=ws)
+    cloud = AsyncMock()
+    cloud.get_stove_model_for_stove.return_value = Model(model_payload)
+    return LocalController(session, "192.168.120.1", cloud), ws, cloud
+
+
+async def test_readings_come_from_one_local_request(model_payload) -> None:
+    """Status and State are read together, so the stove is asked only once.
+
+    Asking twice per refresh would double the traffic on the stove's small
+    Wi-Fi module for no benefit.
+    """
+    controller, ws, _ = make_controller(model_payload, ["0A|00", REAL_FRAME])
+
+    status = await controller.get_stove_status_for_stove("dev", "Stove")
+    state = await controller.get_stove_state_for_stove("dev", "Stove")
+
+    assert status is not None and status.stato_stufa == 0
+    assert state is not None and state.temp_amb_install == 22.5
+    ws.send_str.assert_awaited_once_with("C|RecuperoInfo")
+
+
+async def test_known_commands_go_local_and_unknown_ones_to_the_cloud(
+    model_payload,
+) -> None:
+    """Set point changes stay local; a control without a local number uses the Cloud."""
+    controller, ws, cloud = make_controller(model_payload, [])
+    model = await controller.get_stove_model_for_stove("model-1", "Stove")
+    ids = {
+        config.sensor_name: config.sensor_id
+        for group in model.model_configurations
+        for config in group.configurations
+    }
+    done = MagicMock()
+
+    await controller.activate_program_with_commands_for_stove(
+        "dev", "model-1", "cfg", "set", [ProgramCommand(ids["set_amb1"], 21.0)], done
+    )
+    ws.send_str.assert_awaited_once_with("C|WriteParametri|42|42")
+    done.assert_called_once()
+    cloud.activate_program_with_commands_for_stove.assert_not_awaited()
+
+    await controller.activate_program_with_commands_for_stove(
+        "dev", "model-1", "cfg", "set", [ProgramCommand(ids["rit_usc_standby"], 15)]
+    )
+    cloud.activate_program_with_commands_for_stove.assert_awaited_once()
+
+
+async def test_unreachable_stove_reports_a_connection_problem(model_payload) -> None:
+    """A stove that cannot be reached must show as offline, not crash the setup."""
+    controller, _, _ = make_controller(model_payload, [])
+    controller._session.ws_connect.side_effect = aiohttp.ClientConnectionError("down")
+
+    with pytest.raises(MaestroConnectionException):
+        await controller.get_stove_status_for_stove("dev", "Stove")

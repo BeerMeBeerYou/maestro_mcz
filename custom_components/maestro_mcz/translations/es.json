@@ -4,11 +4,13 @@
       "user": {
         "data": {
           "username": "Nombre de usuario",
-          "password": "Contraseña"
+          "password": "Contraseña",
+          "local_host": "Dirección local de la estufa"
         },
         "data_description": {
           "username": "El nombre de usuario de tu cuenta Maestro en la aplicación oficial de MCZ, no el de Home Assistant.",
-          "password": "La contraseña de tu cuenta Maestro en la aplicación oficial de MCZ, no la de Home Assistant."
+          "password": "La contraseña de tu cuenta Maestro en la aplicación oficial de MCZ, no la de Home Assistant.",
+          "local_host": "Opcional. Dirección IP de la conexión local de la estufa (p. ej. 192.168.120.1). Las lecturas en directo y los controles habituales usan la conexión local; el resto, la nube de MCZ."
         }
       },
       "reauth_confirm": {

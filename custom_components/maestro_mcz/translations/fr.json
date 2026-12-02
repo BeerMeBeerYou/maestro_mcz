@@ -4,11 +4,13 @@
       "user": {
         "data": {
           "username": "Nom d'utilisateur",
-          "password": "Mot de passe"
+          "password": "Mot de passe",
+          "local_host": "Adresse locale du poêle"
         },
         "data_description": {
           "username": "Le nom d'utilisateur de votre compte Maestro dans l'application officielle MCZ, et non celui de Home Assistant.",
-          "password": "Le mot de passe de votre compte Maestro dans l'application officielle MCZ, et non celui de Home Assistant."
+          "password": "Le mot de passe de votre compte Maestro dans l'application officielle MCZ, et non celui de Home Assistant.",
+          "local_host": "Facultatif. Adresse IP de la connexion locale du poêle (ex. 192.168.120.1). Les mesures en direct et les commandes courantes passent alors en local, le reste via le cloud MCZ."
         }
       },
       "reauth_confirm": {

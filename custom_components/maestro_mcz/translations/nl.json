@@ -15,10 +15,12 @@
           "user": {
               "data": {
                   "password": "Wachtwoord",
+                  "local_host": "Lokaal adres van de kachel",
                   "username": "Gebruikersnaam"
               },
               "data_description": {
                   "password": "Het wachtwoord van je Maestro-account in de officiele MCZ-app, niet je Home Assistant-wachtwoord.",
+                  "local_host": "Optioneel. IP-adres van de lokale verbinding van de kachel (bijv. 192.168.120.1). Live-waarden en gangbare bediening gaan dan lokaal, de rest via de MCZ-cloud.",
                   "username": "De gebruikersnaam van je Maestro-account in de officiele MCZ-app, niet je Home Assistant-gebruikersnaam."
               }
           },

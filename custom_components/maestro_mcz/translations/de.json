@@ -4,11 +4,13 @@
       "user": {
         "data": {
           "username": "Benutzername",
-          "password": "Passwort"
+          "password": "Passwort",
+          "local_host": "Lokale Ofen-Adresse"
         },
         "data_description": {
           "username": "Der Benutzername deines Maestro-Kontos in der offiziellen MCZ-App, nicht dein Home Assistant-Benutzername.",
-          "password": "Das Passwort deines Maestro-Kontos in der offiziellen MCZ-App, nicht dein Home Assistant-Passwort."
+          "password": "Das Passwort deines Maestro-Kontos in der offiziellen MCZ-App, nicht dein Home Assistant-Passwort.",
+          "local_host": "Optional. IP-Adresse der lokalen Verbindung des Ofens (z. B. 192.168.120.1). Live-Werte und gängige Befehle laufen dann lokal, alles andere weiter über die MCZ-Cloud."
         }
       },
       "reauth_confirm": {

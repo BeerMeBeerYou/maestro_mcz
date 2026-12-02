@@ -4,6 +4,7 @@ DOMAIN = "maestro_mcz"
 MANUFACTURER = "MCZ"
 DEFAULT_POLLING_INTERVAL = 10
 MOCKED_FOLDER = "MOCKED_FOLDER"
+CONF_LOCAL_HOST = "local_host"
 
 # M1 board families keyed by their sensor-set identifiers.
 M1_BOARD_TYPES = {
