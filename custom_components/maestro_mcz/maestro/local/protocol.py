@@ -41,6 +41,11 @@ _ALARMS = {
 }  # fmt: skip
 _FAN_AUTO = 6  # the Cloud reports fan level 6 as "auto"
 
+# C|RecuperoParametriExtra ("03|…"), verified 2026-12-02 by changing them via
+# the Cloud: field 4 = rit_ing_standby (s), 5 = ist_eco_neg_amb, 6 = ist_eco_pos_amb.
+# shortcut: not read locally yet; their write IDs are unknown, so the Cloud
+# still owns them. Read them here once writes are local too.
+
 # Stove states that mean "running" for the on/off toggle.
 _OFF_STATES = frozenset({0, 40, 41, 46}) | frozenset(_ALARMS) | {69}
 
@@ -71,9 +76,12 @@ def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, objec
         "set_amb1": fields[26] / 2,
         "crono_enabled": bool(fields[25]),
         "att_eco": bool(fields[23]),
+        # Field 22 switched 1 -> 0 when the mode went auto -> manual (2026-12-02).
+        # shortcut: only the two bootloader-1.2 modes; recipe presets (comfort,
+        # overnight, turbo; field 18) show as manual/dynamic until verified.
+        "mod_lav_att": "dynamic" if fields[22] else "manual",
+        "mode": "dynamic" if fields[22] else "manual",
     }
-    # shortcut: mod_lav_att (mode preset) is left out until a frame taken
-    # together with Cloud diagnostics shows which index holds it (18 or 22).
     firmware = fields[30]
     status = {
         **common,
@@ -122,6 +130,7 @@ def is_running(fields: list[int]) -> bool:
 # names and value ranges checked against this stove's Cloud model (2026-12-02).
 _COMMANDS: dict[str, tuple[int, str]] = {
     "silent_enabled": (45, "onoff"),
+    "automode": (40, "onoff"),  # auto (True) / manual (False) on bootloader 1.2
     "toni_buzz": (50, "onoff"),
     "com_reset_allarm": (1, "int"),  # Cloud sends 255
     "reset_active": (2, "int"),  # Cloud sends 255

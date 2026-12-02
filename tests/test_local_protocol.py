@@ -49,6 +49,20 @@ def test_real_frame_matches_the_cloud_wording_for_the_same_stove() -> None:
     assert status["sm_vs_app"] == "1.10.9"
     assert status["nome_banca_dati_sel"] == 15
     assert status["toni_buzz"] == 1
+    assert status["mod_lav_att"] == "dynamic"
+
+
+def test_mode_follows_field_22() -> None:
+    """Switching to manual on the real stove cleared field 22; auto sets it."""
+    fields = parse_info_frame(REAL_FRAME)
+    fields[22] = 0
+
+    status, state = to_cloud_json(fields)
+
+    assert status["mod_lav_att"] == "manual"
+    assert state["mode"] == "manual"
+    assert encode_command("m1_automode", True, None) == "C|WriteParametri|40|1"
+    assert encode_command("m1_automode", False, None) == "C|WriteParametri|40|0"
 
 
 def test_alarm_state_uses_the_cloud_alarm_wording() -> None:
