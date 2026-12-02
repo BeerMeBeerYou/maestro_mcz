@@ -42,6 +42,9 @@ _PORT = 81
 _TIMEOUT = 10
 # Status and State are requested together; both reuse one frame.
 _FRAME_MAX_AGE = 2.0
+# Diagnostic requests: read commands only, so nothing on the stove can change.
+_READ_PREFIXES = ("C|Recupero", "C|Recupera")
+_QUIET = 1.5  # a multi-part reply is complete once the stove is silent this long
 # Settings missing from the frame change rarely; ask the Cloud every 5 minutes.
 _EXTRAS_MAX_AGE = 300.0
 
@@ -218,6 +221,37 @@ class LocalController(MaestroControllerInterface):
             self._fields = None  # force a fresh reading after the change
         if callback_on_success is not None:
             callback_on_success()
+
+    async def request(self, command: str) -> list[str]:
+        """Send one read command and return every reply until the stove goes quiet.
+
+        For finding parameter numbers; write commands are refused.
+        """
+        if not command.startswith(_READ_PREFIXES):
+            raise ValueError("Only read commands (C|Recupero…) are allowed")
+        replies: list[str] = []
+        async with self._lock:
+            await self._send(command)
+            assert self._ws is not None
+            try:
+                async with asyncio.timeout(_TIMEOUT):
+                    while True:
+                        try:
+                            async with asyncio.timeout(_QUIET):
+                                message = await self._ws.receive()
+                        except TimeoutError:
+                            if replies:
+                                return replies
+                            continue
+                        if message.type is not aiohttp.WSMsgType.TEXT:
+                            await self._close()
+                            raise MaestroConnectionException(
+                                f"Local stove socket closed ({message.type.name})"
+                            )
+                        _LOGGER.debug("Local stove -> %s", message.data)
+                        replies.append(message.data)
+            except TimeoutError:
+                return replies
 
     def _wire_value(self, command: ProgramCommand) -> object:
         """Translate a Cloud variant name ("auto") into the model's number (6)."""

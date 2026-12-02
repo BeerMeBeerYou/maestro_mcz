@@ -182,3 +182,33 @@ async def test_unreachable_stove_reports_a_connection_problem(model_payload) -> 
 
     with pytest.raises(MaestroConnectionException):
         await controller.get_stove_status_for_stove("dev", "Stove")
+
+
+async def test_read_request_returns_all_replies(model_payload) -> None:
+    """A read command returns every reply part, so long tables arrive complete.
+
+    This lets us read the stove's parameter table to find setting numbers.
+    """
+    # 1. The stove answers a parameter request in two parts.
+    controller, ws, _ = make_controller(model_payload, ["00|01|02", "00|03|04"])
+    ws.receive.side_effect = [
+        *ws.receive.side_effect,
+        TimeoutError(),  # the stove goes quiet
+    ]
+
+    # 2. Ask for the parameter table.
+    replies = await controller.request("C|RecuperoParametri")
+
+    # 3. Both parts come back, and only the read command was sent.
+    assert replies == ["00|01|02", "00|03|04"]
+    ws.send_str.assert_awaited_once_with("C|RecuperoParametri")
+
+
+async def test_request_refuses_write_commands(model_payload) -> None:
+    """The diagnostic request must never change a setting on the stove."""
+    controller, ws, _ = make_controller(model_payload, [])
+
+    with pytest.raises(ValueError):
+        await controller.request("C|WriteParametri|42|40")
+
+    ws.send_str.assert_not_awaited()

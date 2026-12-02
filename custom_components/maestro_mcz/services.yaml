@@ -1,0 +1,13 @@
+local_request:
+  name: Local stove request
+  description: >-
+    Send a read command (C|Recupero…) over the stove's local connection and
+    return its replies. Used to find parameter numbers; write commands are refused.
+  fields:
+    command:
+      name: Command
+      description: Read command, for example C|RecuperoParametri.
+      required: true
+      example: "C|RecuperoParametri"
+      selector:
+        text:

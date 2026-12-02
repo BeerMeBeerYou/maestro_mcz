@@ -33,6 +33,7 @@ from .coordinator import (
     MczCountersCoordinator,
     MczRuntimeData,
 )
+from .local_services import async_register_local_request
 from .maestro.cloud.account import MaestroAccount
 from .maestro.cloud.binding_types import StoveGeneration
 from .maestro.cloud.controller.controller import (
@@ -102,6 +103,7 @@ async def async_setup_entry(
         )
         if local_host := entry.data.get(CONF_LOCAL_HOST):
             controller = LocalController(session, local_host, controller)
+            async_register_local_request(hass, controller)
     else:
         controller = MockedController(mocked_folder)
 
