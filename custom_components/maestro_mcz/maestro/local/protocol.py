@@ -39,7 +39,7 @@ _ALARMS = {
     56: "A09", 57: "A11", 58: "A13", 59: "A14", 60: "A18", 61: "A19",
     62: "A20", 63: "A21", 64: "A22", 65: "A23", 66: "A12", 67: "A17",
 }  # fmt: skip
-_PROFILE = {0: "manual", 10: "manual", 1: "dynamic", 11: "dynamic"}
+_FAN_AUTO = 6  # the Cloud reports fan level 6 as "auto"
 
 # Stove states that mean "running" for the on/off toggle.
 _OFF_STATES = frozenset({0, 40, 41, 46}) | frozenset(_ALARMS) | {69}
@@ -56,6 +56,10 @@ def _temp(raw: int) -> float | None:
     return None if raw == _UNUSED else raw / 2
 
 
+def _fan(raw: int) -> int | str:
+    return "auto" if raw == _FAN_AUTO else raw
+
+
 def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, object]]:
     """Build (Status, State) JSON in Cloud key names from parsed frame fields."""
     state_id = fields[1]
@@ -68,16 +72,30 @@ def to_cloud_json(fields: list[int]) -> tuple[dict[str, object], dict[str, objec
         "crono_enabled": bool(fields[25]),
         "att_eco": bool(fields[23]),
     }
-    if fields[18] in _PROFILE:
-        common["mod_lav_att"] = _PROFILE[fields[18]]
+    # shortcut: mod_lav_att (mode preset) is left out until a frame taken
+    # together with Cloud diagnostics shows which index holds it (18 or 22).
+    firmware = fields[30]
     status = {
         **common,
         "stato_stufa": state_id,
-        "set_vent_v1": fields[2],
-        "set_vent_v2": fields[3],
-        "set_vent_v3": fields[4],
+        "set_vent_v1": _fan(fields[2]),
+        "set_vent_v2": _fan(fields[3]),
+        "set_vent_v3": _fan(fields[4]),
+        "index_vel_v1": fields[2],
+        "index_vel_v2": fields[3],
+        "index_vel_v3": fields[4],
         "silent_enabled": bool(fields[24]),
         "sens_liv_pellet": fields[47] != 0,
+        "act": bool(fields[20]),
+        "toni_buzz": fields[49],
+        "ore_prox_manut": fields[43],
+        "nome_banca_dati_sel": fields[31],
+        "sm_vs_app": f"{firmware >> 16}.{firmware >> 8 & 0xFF}.{firmware & 0xFF}",
+        "ore": fields[32],
+        "minuti": fields[33],
+        "giorno": fields[34],
+        "mese": fields[35],
+        "anno": fields[36],
     }
     state = {
         **common,
@@ -100,8 +118,13 @@ def is_running(fields: list[int]) -> bool:
     return fields[1] not in _OFF_STATES
 
 
-# Cloud command name -> (WriteParametri ID, encoding).
+# Cloud command name -> (WriteParametri ID, encoding). IDs from maestrogateway;
+# names and value ranges checked against this stove's Cloud model (2026-12-02).
 _COMMANDS: dict[str, tuple[int, str]] = {
+    "silent_enabled": (45, "onoff"),
+    "toni_buzz": (50, "onoff"),
+    "com_reset_allarm": (1, "int"),  # Cloud sends 255
+    "reset_active": (2, "int"),  # Cloud sends 255
     "set_amb1": (42, "temperature"),
     "set_vent_v1": (37, "int"),
     "set_vent_v2": (38, "int"),

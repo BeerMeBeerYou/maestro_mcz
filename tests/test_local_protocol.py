@@ -32,8 +32,24 @@ def test_real_frame_gives_the_readings_the_stove_display_showed() -> None:
     assert state["temp_fumi"] == 30
     assert state["temp_scheda"] == 35.0
     assert state["temp_puffer"] is None  # 0xff means "no probe fitted"
-    assert status["mod_lav_att"] == "manual"
     assert status["IsInError"] is False
+
+
+def test_real_frame_matches_the_cloud_wording_for_the_same_stove() -> None:
+    """Values must look exactly like the Cloud's, or entities would misread them.
+
+    The Cloud reports fan level 6 as "auto" and firmware as dotted text; the
+    expected values come from this stove's own Cloud diagnostics.
+    """
+    # 1. Read the captured local reply.
+    status, _ = to_cloud_json(parse_info_frame(REAL_FRAME))
+
+    # 2. Fans on automatic and firmware use the Cloud's wording.
+    assert status["set_vent_v1"] == "auto"
+    assert status["set_vent_v3"] == 0
+    assert status["sm_vs_app"] == "1.10.9"
+    assert status["nome_banca_dati_sel"] == 15
+    assert status["toni_buzz"] == 1
 
 
 def test_alarm_state_uses_the_cloud_alarm_wording() -> None:
@@ -53,6 +69,11 @@ def test_commands_use_the_stove_parameter_numbers() -> None:
     assert encode_command("m1_set_amb1", 21.5, fields) == "C|WriteParametri|42|43"
     assert encode_command("set_vent_v1", 3, fields) == "C|WriteParametri|37|3"
     assert encode_command("m1_att_eco", True, fields) == "C|WriteParametri|41|1"
+
+
+def test_alarm_reset_uses_the_value_the_cloud_sends() -> None:
+    """The Cloud resets alarms with value 255; locally that is parameter 1."""
+    assert encode_command("m1_com_reset_allarm", 255, None) == "C|WriteParametri|1|255"
 
 
 def test_power_toggle_follows_the_current_stove_state() -> None:
