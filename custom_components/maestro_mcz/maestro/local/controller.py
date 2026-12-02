@@ -79,6 +79,8 @@ class LocalController(MaestroControllerInterface):
         self._fields: list[int] | None = None
         self._fields_at = 0.0
         self._sensor_names: dict[str, str] = {}
+        # The Cloud accepts variant names such as "auto"; the stove needs the number.
+        self._mappings: dict[str, dict[str, int | str]] = {}
         self._extras_lock = asyncio.Lock()
         self._extras: tuple[Status | None, State | None] = (None, None)
         self._extras_at = -math.inf
@@ -119,6 +121,7 @@ class LocalController(MaestroControllerInterface):
                 for config in group.configurations or []:
                     if config.sensor_id and config.sensor_name:
                         self._sensor_names[config.sensor_id] = config.sensor_name
+                        self._mappings[config.sensor_id] = config.mappings or {}
         return model
 
     async def get_stove_status_for_stove(
@@ -192,7 +195,7 @@ class LocalController(MaestroControllerInterface):
         local = [
             encode_command(
                 self._sensor_names.get(command.SensorId or "", ""),
-                command.Value,
+                self._wire_value(command),
                 self._fields,
             )
             for command in commands
@@ -216,6 +219,13 @@ class LocalController(MaestroControllerInterface):
         if callback_on_success is not None:
             callback_on_success()
 
+    def _wire_value(self, command: ProgramCommand) -> object:
+        """Translate a Cloud variant name ("auto") into the model's number (6)."""
+        value = command.Value
+        if isinstance(value, str):
+            return self._mappings.get(command.SensorId or "", {}).get(value, value)
+        return value
+
     async def _read_fields(self) -> list[int]:
         """Return a recent frame, asking the stove only when the last one is stale."""
         async with self._lock:
@@ -234,6 +244,7 @@ class LocalController(MaestroControllerInterface):
                                 f"Local stove socket closed ({message.type.name})"
                             )
                         if message.data.startswith(INFO_PREFIX):
+                            _LOGGER.debug("Local stove -> %s", message.data)
                             self._fields = parse_info_frame(message.data)
                             self._fields_at = time.monotonic()
                             return self._fields
@@ -252,6 +263,7 @@ class LocalController(MaestroControllerInterface):
             async with asyncio.timeout(_TIMEOUT):
                 if self._ws is None or self._ws.closed:
                     self._ws = await self._session.ws_connect(self._url)
+                _LOGGER.debug("Local stove <- %s", message)
                 await self._ws.send_str(message)
         except (TimeoutError, aiohttp.ClientError) as err:
             await self._close()

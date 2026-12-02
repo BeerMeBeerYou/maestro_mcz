@@ -89,3 +89,5 @@ def test_unknown_commands_stay_with_the_cloud() -> None:
     """Controls without a known local number must not be guessed locally."""
     assert encode_command("m1_rit_ing_standby", 10, None) is None
     assert encode_command("com_on_off", 7, None) is None
+    # A word the stove cannot take as a number goes to the Cloud instead of failing.
+    assert encode_command("m1_set_vent_v1", "turbo", None) is None

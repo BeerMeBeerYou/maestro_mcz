@@ -150,6 +150,14 @@ def encode_command(
     if name not in _COMMANDS:
         return None
     param, kind = _COMMANDS[name]
+    try:
+        raw = _encode_value(kind, value, fields)
+    except ValueError:
+        return None  # a value the stove cannot take as a number: let the Cloud decide
+    return None if raw is None else f"C|WriteParametri|{param}|{raw}"
+
+
+def _encode_value(kind: str, value: object, fields: list[int] | None) -> int | None:
     if kind == "power":
         if value is True:
             if fields is None:
@@ -165,7 +173,7 @@ def encode_command(
         raw = 1 if value in (True, 1, "1", "on") else 0
     else:
         raw = int(_number(value))
-    return f"C|WriteParametri|{param}|{raw}"
+    return raw
 
 
 def _number(value: object) -> float:

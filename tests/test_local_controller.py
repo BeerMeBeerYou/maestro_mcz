@@ -24,7 +24,7 @@ from .test_local_protocol import REAL_FRAME
 def model_payload():
     """A tiny Cloud model with one locally known and one Cloud-only control."""
 
-    def control(name):
+    def control(name, mappings=None):
         return {
             "SensorName": name,
             "Type": "Int",
@@ -34,7 +34,7 @@ def model_payload():
             "Enabled": True,
             "Min": None,
             "Max": None,
-            "Mappings": None,
+            "Mappings": mappings,
         }
 
     return {
@@ -49,7 +49,11 @@ def model_payload():
                 "ConfigurationName": "Settings",
                 "ConfigurationId": "cfg",
                 "Limitations": None,
-                "Configurations": [control("set_amb1"), control("rit_usc_standby")],
+                "Configurations": [
+                    control("set_amb1"),
+                    control("rit_usc_standby"),
+                    control("m1_set_vent_v1", {"auto": 6}),
+                ],
             }
         ],
     }
@@ -148,6 +152,27 @@ async def test_known_commands_go_local_and_unknown_ones_to_the_cloud(
         "dev", "model-1", "cfg", "set", [ProgramCommand(ids["rit_usc_standby"], 15)]
     )
     cloud.activate_program_with_commands_for_stove.assert_awaited_once()
+
+
+async def test_fan_auto_is_sent_as_the_models_number(model_payload) -> None:
+    """Choosing "auto" for a fan must reach the stove as level 6.
+
+    The Cloud takes the word "auto"; the stove only understands the number the
+    stove's model assigns to it. A real test on the stove failed on this.
+    """
+    # 1. Load the model, which maps "auto" to 6 for this fan.
+    controller, ws, cloud = make_controller(model_payload, [])
+    await controller.get_stove_model_for_stove("model-1", "Stove")
+
+    # 2. Ask for automatic fan speed.
+    command = ProgramCommand("id-m1_set_vent_v1", "auto")
+    await controller.activate_program_with_commands_for_stove(
+        "dev", "model-1", "cfg", "set", [command]
+    )
+
+    # 3. The stove receives level 6 locally; the Cloud is not involved.
+    ws.send_str.assert_awaited_once_with("C|WriteParametri|37|6")
+    cloud.activate_program_with_commands_for_stove.assert_not_awaited()
 
 
 async def test_unreachable_stove_reports_a_connection_problem(model_payload) -> None:
