@@ -32,6 +32,7 @@ _STATE_TEXT = {
     15: "Potenza 5",
     40: "Spegnimento",
     41: "Raffreddamento",
+    42: "Pulizia Low",  # wording the Cloud reported for this stove on 2026-12-02
     43: "Pulizia high",
     46: "Standby",
     69: "Attesa allarme sicurezze",
