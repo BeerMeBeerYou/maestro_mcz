@@ -222,3 +222,32 @@ async def test_request_refuses_write_commands(model_payload) -> None:
         await controller.request("C|WriteParametri|42|40")
 
     ws.send_str.assert_not_awaited()
+
+
+async def test_settings_are_not_asked_for_on_every_poll(model_payload) -> None:
+    """The stove beeps on each settings request, so it must not be polled.
+
+    A real stove beeped every few seconds when the settings were read on each
+    refresh. They are read once, and again only after a local command.
+    """
+    # 1. Two refreshes; the live frame has gone stale in between.
+    controller, ws, _ = make_controller(
+        model_payload, [REAL_FRAME, REAL_EXTRA, REAL_FRAME, REAL_FRAME, REAL_EXTRA]
+    )
+    await controller.get_stove_status_for_stove("dev", "Stove")
+    controller._frames.pop("01|")  # simulate the live frame getting old
+    await controller.get_stove_status_for_stove("dev", "Stove")
+
+    # 2. A local command, then another refresh.
+    await controller.get_stove_model_for_stove("model-1", "Stove")
+    await controller.activate_program_with_commands_for_stove(
+        "dev", "model-1", "cfg", "set", [ProgramCommand("id-set_amb1", 21.0)]
+    )
+    await controller.get_stove_status_for_stove("dev", "Stove")
+
+    # 3. Settings were asked for once at the start and once after the command.
+    sent = [call.args[0] for call in ws.send_str.await_args_list]
+    settings_requests = sent.count("C|RecuperoParametriExtra")
+    live_requests = sent.count("C|RecuperoInfo")
+    assert settings_requests == 2
+    assert live_requests == 3

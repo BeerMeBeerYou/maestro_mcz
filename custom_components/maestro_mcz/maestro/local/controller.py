@@ -134,7 +134,11 @@ class LocalController(MaestroControllerInterface):
     ) -> Status | None:
         """Read Status locally; fields the frame lacks come from the Cloud."""
         fields = await self._read_fields()
-        extra = await self._read_fields(GET_EXTRA, EXTRA_PREFIX)
+        # The stove beeps on every settings request, so ask only at start and after
+        # a local command (which clears the cache), never on each poll.
+        # shortcut: a change made on the stove panel shows after the next command
+        # or restart; poll rarely instead if that matters.
+        extra = await self._read_fields(GET_EXTRA, EXTRA_PREFIX, max_age=math.inf)
         status, _ = to_cloud_json(fields, extra)
         cloud_status, _ = await self._cloud_extras(device_id, device_name)
         return _fill_missing(Status(status), cloud_status)
@@ -266,12 +270,15 @@ class LocalController(MaestroControllerInterface):
         return value
 
     async def _read_fields(
-        self, command: str = GET_INFO, prefix: str = INFO_PREFIX
+        self,
+        command: str = GET_INFO,
+        prefix: str = INFO_PREFIX,
+        max_age: float = _FRAME_MAX_AGE,
     ) -> list[int]:
         """Return a recent frame, asking the stove only when the last one is stale."""
         async with self._lock:
             cached = self._frames.get(prefix)
-            if cached is not None and time.monotonic() - cached[0] < _FRAME_MAX_AGE:
+            if cached is not None and time.monotonic() - cached[0] < max_age:
                 return cached[1]
             await self._send(command)
             assert self._ws is not None
