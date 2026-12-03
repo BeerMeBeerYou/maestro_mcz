@@ -37,6 +37,7 @@ from .protocol import (
     encode_command,
     parse_frame,
     to_cloud_json,
+    to_counters_json,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -187,8 +188,8 @@ class LocalController(MaestroControllerInterface):
     async def get_counters_for_stove(
         self, device_id: str, device_name: str
     ) -> Counters:
-        """Lifetime statistics come from the Cloud."""
-        return await self._cloud.get_counters_for_stove(device_id, device_name)
+        """Read lifetime counters from the local info frame."""
+        return Counters(to_counters_json(await self._read_fields()))
 
     async def activate_program_with_commands_for_stove(
         self,

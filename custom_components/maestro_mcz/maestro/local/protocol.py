@@ -108,6 +108,11 @@ def to_cloud_json(
         "mese": fields[35],
         "anno": fields[36],
     }
+    # Field 29 is 10 + power level. With the stove off it is the manual setting
+    # (1 -> 3 followed it on 2026-12-03); while heating it is the live level,
+    # which in auto differs from the setting, so the Cloud fills that case.
+    if not is_running(fields) and 11 <= fields[29] <= 15:
+        status["set_pot_man"] = fields[29] - 10
     if extra is not None:
         status["rit_ing_standby"] = extra[4]
         status["ist_eco_neg_amb"] = extra[5]
@@ -126,6 +131,24 @@ def to_cloud_json(
     if alarm:
         state["last_alarm"] = alarm
     return status, state
+
+
+def to_counters_json(fields: list[int]) -> dict[str, object]:
+    """Lifetime counters from the info frame, in the Cloud's units (seconds).
+
+    Matched against this stove's Cloud counters: 742 vs 744 ignitions and
+    10140166 vs 10168044 s two days apart.
+    """
+    return {
+        "num_acc": fields[45],
+        "cont_tot_t_lavoro": fields[37],
+        "cont_tot_t_lav1": fields[38],
+        "cont_tot_t_lav2": fields[39],
+        "cont_tot_t_lav3": fields[40],
+        "cont_tot_t_lav4": fields[41],
+        "cont_tot_t_lav5": fields[42],
+        "ore_prox_manut": fields[43],
+    }
 
 
 def is_running(fields: list[int]) -> bool:

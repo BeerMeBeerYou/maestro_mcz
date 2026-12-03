@@ -4,6 +4,7 @@ from custom_components.maestro_mcz.maestro.local.protocol import (
     encode_command,
     parse_frame,
     to_cloud_json,
+    to_counters_json,
 )
 
 # Captured from a real M1 stove (switched off, 22.5 °C room, 24 °C set point).
@@ -138,3 +139,37 @@ def test_unknown_commands_stay_with_the_cloud() -> None:
     assert encode_command("com_on_off", 7, None) is None
     # A word the stove cannot take as a number goes to the Cloud instead of failing.
     assert encode_command("m1_set_vent_v1", "turbo", None) is None
+
+
+def test_counters_come_from_the_info_frame() -> None:
+    """Ignitions and operating times must match the Cloud's statistics.
+
+    The captured frame is two days older than the Cloud reading of 744
+    ignitions, so 742 here is the expected value.
+    """
+    counters = to_counters_json(parse_frame(REAL_FRAME))
+
+    assert counters["num_acc"] == 742
+    assert counters["cont_tot_t_lavoro"] == 10140166  # seconds
+    assert counters["cont_tot_t_lav1"] == 0x5C01D0
+    assert counters["ore_prox_manut"] == 0
+
+
+def test_manual_power_is_read_only_while_the_stove_is_off() -> None:
+    """Field 29 shows the manual power setting only when the stove is off.
+
+    While heating it shows the live level, which in auto mode differs from the
+    setting; then the value must not be reported as the manual setting.
+    """
+    # 1. Stove off, field 29 = 10 + 3: manual power 3.
+    fields = parse_frame(REAL_FRAME)
+    fields[29] = 13
+    status_off, _ = to_cloud_json(fields)
+
+    # 2. Stove heating at power 5.
+    fields[1] = 15
+    fields[29] = 15
+    status_heating, _ = to_cloud_json(fields)
+
+    assert status_off["set_pot_man"] == 3
+    assert "set_pot_man" not in status_heating
