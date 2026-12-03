@@ -94,7 +94,7 @@ def test_mode_follows_field_22() -> None:
     status, state = to_cloud_json(fields)
 
     assert status["mod_lav_att"] == "manual"
-    assert state["mode"] == "manual"
+    assert state["mod_lav_att"] == "manual"
     assert encode_command("m1_automode", True, None) == "C|WriteParametri|40|1"
     assert encode_command("m1_automode", False, None) == "C|WriteParametri|40|0"
 

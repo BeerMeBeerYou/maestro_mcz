@@ -82,8 +82,8 @@ def to_cloud_json(
         # Field 22 switched 1 -> 0 when the mode went auto -> manual (2026-12-02).
         # shortcut: only the two bootloader-1.2 modes; recipe presets (comfort,
         # overnight, turbo; field 18) show as manual/dynamic until verified.
+        # State reads this same key into its `mode` attribute.
         "mod_lav_att": "dynamic" if fields[22] else "manual",
-        "mode": "dynamic" if fields[22] else "manual",
     }
     firmware = fields[30]
     status = {
